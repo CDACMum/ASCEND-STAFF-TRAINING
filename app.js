@@ -30,6 +30,7 @@ const I = {
   edit:`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M4 20h4L18.5 9.5a2 2 0 0 0-3-3L5 17z"/><path d="M14 7l3 3"/></svg>`,
   trash:`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M4 7h16M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2m2 0-1 13a1 1 0 0 1-1 1H8a1 1 0 0 1-1-1L6 7"/></svg>`,
   x:`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 6l12 12M18 6 6 18"/></svg>`,
+  bell:`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9a6 6 0 1 1 12 0c0 4.5 1.6 6.4 2.4 7.2.3.3.1.8-.3.8H3.9c-.4 0-.6-.5-.3-.8C4.4 15.4 6 13.5 6 9Z"/><path d="M10 20.5a2.2 2.2 0 0 0 4 0"/></svg>`,
   cal:`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3.5" y="5" width="17" height="16" rx="2"/><path d="M3.5 9h17M8 3v4M16 3v4"/></svg>`,
   clock:`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>`,
   play:`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M10 9.5v5l4-2.5z" fill="currentColor"/></svg>`,
@@ -509,6 +510,22 @@ const db = {
     if(DEMO){ DemoStore.profiles.find(p=>p.id===id).role=role; return; }
     const {error}=await sb.from("profiles").update({role}).eq("id",id); if(error) throw error;
   },
+  // notifications (bell)
+  async notifications(){
+    if(DEMO) return [];
+    const {data,error}=await sb.from("notifications").select("*").order("created_at",{ascending:false}).limit(40);
+    if(error) throw error; return data||[];
+  },
+  async notifSeen(uid){
+    if(DEMO) return "";
+    const {data,error}=await sb.from("notification_reads").select("last_seen_at").eq("user_id",uid).maybeSingle();
+    if(error) throw error; return data?.last_seen_at||"";
+  },
+  async markNotifSeen(uid,at){
+    if(DEMO) return;
+    const {error}=await sb.from("notification_reads").upsert({user_id:uid,last_seen_at:at},{onConflict:"user_id"});
+    if(error) throw error;
+  },
   // generic manager create/update/delete
   async create(table,row){
     if(DEMO){ const r={id:DemoStore.uid(table),created_at:new Date().toISOString(),...row}; DemoStore[table].push(r); return r; }
@@ -707,6 +724,116 @@ function renderPasswordGate(root){
   });
 }
 
+/* ------------------------------------------------ notifications bell */
+function ago(v){
+  const s=Math.max(0,Math.round((Date.now()-new Date(v).getTime())/1000));
+  if(s<60) return "just now";
+  const m=Math.round(s/60); if(m<60) return `${m} min ago`;
+  const h=Math.round(m/60); if(h<24) return `${h} h ago`;
+  const d=Math.round(h/24); if(d<7) return `${d} day${d>1?"s":""} ago`;
+  return fmtDate(v);
+}
+const Notif = {
+  uid:null, items:[], seen:undefined, prevSeen:"", loaded:false, open:false, timer:null,
+  icons:{contest:"⚔️",quiz:"🧩",assignment:"📝",note:"📘",material:"📎",recording:"🎬",result:"🏅",capstone:"🚀",update:"📣"},
+  ts(v){ return v?new Date(v).getTime():0; },
+  unread(){ const s=this.ts(this.seen); return this.items.filter(n=>this.ts(n.created_at)>s).length; },
+  reset(){ this.uid=Auth.user?.id||null; this.items=[]; this.seen=undefined; this.prevSeen=""; this.loaded=false; this.open=false; },
+  async load(){
+    if(DEMO||!Auth.user) return;
+    if(this.uid!==Auth.user.id) this.reset();
+    try{
+      if(this.seen===undefined) this.seen=await db.notifSeen(Auth.user.id);
+      const items=await db.notifications();
+      if(this.loaded){
+        const known=new Set(this.items.map(n=>n.id));
+        const fresh=items.filter(n=>!known.has(n.id));
+        if(fresh.length) toast(`🔔 ${fresh[0].title}${fresh.length>1?` (+${fresh.length-1} more)`:""}`);
+      }
+      this.items=items; this.loaded=true; this.paint();
+    }catch(e){ console.warn("[notifications]", e); }
+  },
+  start(){
+    if(this.timer||DEMO) return;
+    this.timer=setInterval(()=>{ if(!document.hidden) this.load(); }, 60000);
+    document.addEventListener("visibilitychange",()=>{ if(!document.hidden) this.load(); });
+    document.addEventListener("click",(e)=>{ if(this.open && !e.target.closest(".npanel,[data-nbell]")) this.close(); });
+    document.addEventListener("keydown",(e)=>{ if(e.key==="Escape" && this.open) this.close(); });
+  },
+  mount(){
+    if(DEMO) { document.querySelectorAll("[data-nbell]").forEach(h=>h.remove()); return; }
+    this.open=false; this.paint(); this.start();
+    if(!this.loaded || this.uid!==Auth.user?.id) this.load();
+  },
+  paint(){
+    const n=this.unread();
+    document.querySelectorAll("[data-nbell]").forEach(host=>{
+      host.innerHTML=`<button class="nbell__btn ${this.open?"on":""}" data-nbtn aria-label="Notifications${n?` — ${n} new`:""}" aria-expanded="${this.open}" title="Updates">${I.bell}${n?`<span class="nbell__dot">${n>9?"9+":n}</span>`:""}</button>`;
+      host.querySelector("[data-nbtn]").addEventListener("click",(e)=>{ e.stopPropagation(); this.open?this.close():this.show(); });
+    });
+    let panel=document.querySelector(".npanel");
+    if(!this.open){ panel?.remove(); return; }
+    if(!panel){ panel=document.createElement("div"); panel.className="npanel"; panel.setAttribute("role","dialog"); panel.setAttribute("aria-label","Notifications"); document.body.appendChild(panel); }
+    panel.innerHTML=this.panelHTML();
+    this.wire(panel);
+  },
+  panelHTML(){
+    const ps=this.ts(this.prevSeen);
+    const list=this.items.map(n=>{
+      const isNew=this.ts(n.created_at)>ps;
+      return `<div class="nitem ${isNew?"nitem--new":""} ${n.link?"nitem--link":""}" ${n.link?`data-nlink="${esc(n.link)}" tabindex="0" role="link"`:""}>
+        <span class="nitem__ic" aria-hidden="true">${this.icons[n.kind]||"📣"}</span>
+        <div class="nitem__b"><div class="nitem__t">${esc(n.title)}</div>${n.body?`<div class="nitem__d">${esc(n.body)}</div>`:""}
+          <div class="nitem__w">${isNew?`<span class="nitem__new">NEW</span>`:""}${esc(ago(n.created_at))}</div></div>
+        ${Auth.canManage?`<button class="nitem__x" data-ndel="${esc(n.id)}" title="Remove this update" aria-label="Remove">${I.x}</button>`:""}
+      </div>`;
+    }).join("");
+    return `<div class="npanel__h"><b>${I.bell} Updates</b>
+        ${Auth.canManage?`<button class="btn btn--ghost btn--sm" data-npost>${I.plus} Post update</button>`:""}
+        <button class="npanel__close" data-nclose aria-label="Close">${I.x}</button></div>
+      <div class="npanel__l">${list||`<div class="npanel__empty">No updates yet. New contests, assignments, notes, recordings and results will appear here.</div>`}</div>`;
+  },
+  go(link){
+    this.close();
+    if(/^#\//.test(link)) location.hash=link;
+    else if(isURL(link)) window.open(link,"_blank","noopener");
+  },
+  wire(panel){
+    panel.querySelector("[data-nclose]")?.addEventListener("click",()=>this.close());
+    panel.querySelectorAll("[data-nlink]").forEach(el=>{
+      el.addEventListener("click",(e)=>{ if(e.target.closest("[data-ndel]")) return; this.go(el.dataset.nlink); });
+      el.addEventListener("keydown",(e)=>{ if(e.key==="Enter") this.go(el.dataset.nlink); });
+    });
+    panel.querySelectorAll("[data-ndel]").forEach(b=>b.addEventListener("click",(e)=>{
+      e.stopPropagation(); const id=b.dataset.ndel;
+      confirmModal("Remove this update from everyone's notifications?", async ()=>{
+        await db.remove("notifications",id); this.items=this.items.filter(x=>x.id!==id); this.paint(); toast("Update removed");
+      });
+    }));
+    panel.querySelector("[data-npost]")?.addEventListener("click",()=>{
+      this.close();
+      formModal({title:"Post an update", submitLabel:"Post to everyone", fields:[
+        {name:"title",label:"Headline",required:true,placeholder:"e.g. Saturday class moved to 10:00 AM"},
+        {name:"body",label:"Details",type:"textarea",rows:3,hint:"optional",placeholder:"Anything participants should know"},
+        {name:"link",label:"Link",hint:"optional — a page like #/quizzes or a full https:// address",placeholder:"#/quizzes"},
+      ], onSubmit:async(d)=>{
+        if(d.link && !/^#\//.test(d.link) && !isURL(d.link)) throw new Error("Link must start with #/ or https://");
+        await db.create("notifications",{title:d.title,body:d.body||"",link:d.link||"",kind:"update"});
+        toast("Update posted — everyone will see it under the bell");
+        await this.load();
+      }});
+    });
+  },
+  show(){
+    this.prevSeen=this.seen||""; this.open=true;
+    const latest=this.items[0]?.created_at; const now=new Date().toISOString();
+    const mark=latest && this.ts(latest)>Date.now() ? latest : now;   // guard against clock skew
+    this.seen=mark; this.paint();
+    if(Auth.user) db.markNotifSeen(Auth.user.id, mark).catch(e=>console.warn("[notifications]",e));
+  },
+  close(){ this.open=false; this.paint(); },
+};
+
 /* -------------------------------------------------------- app shell */
 function navForRole(){
   const base=[
@@ -740,6 +867,7 @@ function renderShell(root){
       <div class="side__brand">
         <div class="side__logo">${I.logo}</div>
         <div><div class="wm">ASCEND</div><div class="sub">2026 · C-DAC MUMBAI</div></div>
+        <div class="nbell nbell--side" data-nbell></div>
       </div>
       <div class="side__group">${Auth.canManage?"Programme":"Learning"}</div>
       <nav class="nav">${nav(learning)}
@@ -759,6 +887,7 @@ function renderShell(root){
       <div class="topbar">
         <button class="burger" data-burger>${I.menu}</button>
         <span class="wm">ASCEND 2026</span>
+        <div class="nbell nbell--top" data-nbell></div>
       </div>
       <div class="content" id="view"></div>
     </div>
@@ -769,6 +898,7 @@ function renderShell(root){
   $("[data-burger]")?.addEventListener("click",()=>app.dataset.open=app.dataset.open==="1"?"0":"1");
   $("[data-scrim-close]")?.addEventListener("click",()=>app.dataset.open="0");
   root.querySelectorAll("[data-nav]").forEach(a=>a.addEventListener("click",()=>{ app.dataset.open="0"; }));
+  Notif.mount();
 }
 function markActiveNav(name){
   document.querySelectorAll("[data-nav]").forEach(a=>a.classList.toggle("active",a.dataset.nav===name));
@@ -2025,7 +2155,7 @@ async function viewQuizzes(mount){
     const cta= Auth.canManage?"Manage":
       mine?"View result" : st==="live"?"Enter contest" : st==="upcoming"?"Details":"View leaderboard";
     return `<button class="contest ${st==="live"?"contest--live":""}" data-open-quiz="${q.id}">
-      <div class="contest__top">${pill}<span class="contest__when">${fmtDate(q.opens_at)} · ${q.opens_at?fmtTime(q.opens_at):""}${q.closes_at?" – "+fmtTime(q.closes_at):""}</span></div>
+      <div class="contest__top">${pill}<span class="contest__when">${fmtDate(q.opens_at)} · ${q.opens_at?fmtTime(q.opens_at):""}${q.closes_at?" – "+(q.opens_at&&fmtDate(q.opens_at)!==fmtDate(q.closes_at)?fmtDate(q.closes_at)+" · ":"")+fmtTime(q.closes_at):""}</span></div>
       <h3>⚔️ ${esc(q.title)}</h3>
       <p>${esc(q.description||"")}</p>
       <div class="contest__foot">${q.duration_mins?`<span class="contest__dur">⏱️ ${q.duration_mins}-min test</span>`:""}<span>${timer}</span>
