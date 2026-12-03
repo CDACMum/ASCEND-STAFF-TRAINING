@@ -614,7 +614,7 @@ async function render(){
       quizzes:viewQuizzes, quiz:viewQuiz, leaderboard:viewLeaderboard, results:viewResults, attendance:viewAttendance,
       playground:viewPlayground,
       capstone:viewCapstone,
-      schedule:viewSchedule, recordings:viewRecordings, session:viewSession,
+      schedule:viewDashboard, quests:viewQuizzes, recordings:viewRecordings, session:viewSession,
       forum:viewForum, thread:viewThread,
       submissions:viewMySubmissions, review:viewReview,
       profile:viewProfile, admin:viewAdmin,
@@ -839,7 +839,6 @@ function navForRole(){
   const base=[
     {name:"dashboard",label:"Dashboard",icon:I.dash},
     {name:"courses",label:"Courses",icon:I.book},
-    {name:"schedule",label:"Schedule",icon:I.cal},
     {name:"recordings",label:"Recordings",icon:I.play},
     {name:"prereq",label:"Prerequisites",icon:I.book},
     {name:"notes",label:"Faculty notes",icon:I.note},
@@ -1336,7 +1335,6 @@ async function viewCourse(mount,r){
 
     <div class="section-h"><h2>Course contents</h2></div>
     <div class="qgrid">
-      ${ql('#/schedule',I.cal,'Schedule',`${sessions.length} sessions`)}
       ${ql('#/recordings',I.play,'Recordings',`${recCount} available`)}
       ${ql('#/prereq',I.book,'Prerequisites','NumPy · Pandas')}
       ${ql('#/notes',I.note,'Faculty notes',`${notesCount} note${notesCount!==1?'s':''}`)}
@@ -2130,6 +2128,11 @@ function computeXP(attempts, quizzes){
   if(bestList.some(b=>b.pct===100)) badges.push({ic:"💯",t:"Perfectionist",d:"Scored 100% on a quiz"});
   if(bestList.filter(b=>b.passed).length>=3) badges.push({ic:"🏅",t:"Hat-trick",d:"Passed three quizzes"});
   if(bestList.some(b=>qmap[b.quiz_id]?.is_contest)) badges.push({ic:"⚔️",t:"Contender",d:"Took part in a live contest"});
+  const qc=bestList.filter(b=>qmap[b.quiz_id]?.quest_day!=null && b.passed).length;
+  const qTotal=quizzes.filter(q=>q.quest_day!=null).length;
+  if(qc>=1) badges.push({ic:"🗺️",t:"Explorer",d:"Cleared your first daily quest"});
+  if(qc>=5) badges.push({ic:"🔥",t:"On a roll",d:"Cleared five daily quests"});
+  if(qTotal && qc>=qTotal) badges.push({ic:"👑",t:"Quest master",d:"Cleared every daily quest"});
   if(attempts.filter(a=>!qmap[a.quiz_id]?.is_contest).length>=10) badges.push({ic:"🔁",t:"Grinder",d:"Ten practice runs"});
   return {xp, level:li+1, name:cur.name, next, pctToNext: next? Math.round((xp-cur.xp)/(next.xp-cur.xp)*100):100, badges};
 }
@@ -2143,7 +2146,7 @@ async function viewQuizzes(mount){
   const contests=quizzes.filter(q=>q.is_contest).sort((a,b)=>new Date(a.opens_at||0)-new Date(b.opens_at||0));
   const activeC=contests.filter(q=>contestState(q)!=="ended");
   const pastC=contests.filter(q=>contestState(q)==="ended").reverse();
-  const practice=quizzes.filter(q=>!q.is_contest);
+  const practice=quizzes.filter(q=>!q.is_contest && q.quest_day==null);
   const me=computeXP(attempts,quizzes);
 
   const contestCard=(q)=>{
@@ -2182,6 +2185,8 @@ async function viewQuizzes(mount){
       <span class="cbanner__w">Overall standings across all ${contests.length} contest${contests.length>1?"s":""} · results of each contest</span>
       <span class="btn btn--primary btn--sm">Open ${I.chev}</span></a>`:""}
 
+    ${questSectionHTML(quizzes,attempts)}
+
     <div class="section-h"><h2>Practice quizzes</h2><span class="count">${practice.length}</span></div>
     <div class="grid">${practice.map(q=>{
       const c=cmap[q.course_id]; const b=best[q.id]; const st=b?starsFor(b.pct):0;
@@ -2210,6 +2215,44 @@ async function viewQuizzes(mount){
   };
   if(mount.querySelector("[data-cd]")) QTimers.every(tick,1000);
 }
+/* ---------------------------------------------------------- daily quests */
+function questSectionHTML(quizzes,attempts){
+  const quests=quizzes.filter(q=>q.quest_day!=null).sort((a,b)=>a.quest_day-b.quest_day);
+  if(!quests.length) return "";
+  const best={}, tries={};
+  for(const a of attempts){ tries[a.quiz_id]=(tries[a.quiz_id]||0)+1; if(!best[a.quiz_id]||a.pct>best[a.quiz_id].pct) best[a.quiz_id]=a; }
+  const now=Date.now();
+  const stateOf=q=> q.opens_at && new Date(q.opens_at)>now ? "locked" : best[q.id]?.passed ? "cleared" : best[q.id] ? "tried" : "open";
+  const cleared=quests.filter(q=>stateOf(q)==="cleared").length;
+  const opened=quests.filter(q=>stateOf(q)!=="locked").length;
+  const nextLocked=quests.find(q=>stateOf(q)==="locked");
+  const icon={locked:"🔒",open:"✨",tried:"🔁",cleared:"✅"};
+  const label={locked:"Locked",open:"Open",tried:"Try again",cleared:"Cleared"};
+  const card=q=>{
+    const st=stateOf(q), b=best[q.id];
+    const sub= st==="locked" ? `Unlocks ${fmtDT(q.opens_at)}`
+      : b ? `Best ${b.pct}% · ${tries[q.id]} attempt${tries[q.id]>1?"s":""}` : `10 questions · pass mark ${q.pass_pct||60}%`;
+    return `<div class="quest quest--${st}">
+      <div class="quest__ic">${icon[st]}</div>
+      <div class="quest__main">
+        <div class="quest__tag quest__tag--${st}">${label[st]}</div>
+        <h3>${esc(q.title)}</h3>
+        <div class="quest__sub">${sub}${st==="locked"&&q===nextLocked?` · <b data-cd="${q.opens_at}">${fmtClock(new Date(q.opens_at)-now)}</b>`:""}</div>
+      </div>
+      <div class="quest__act">
+        ${st==="locked"&&!Auth.canManage?"":`${q.note_id?`<a class="btn btn--ghost btn--sm" href="#/note/${q.note_id}">${I.note} Read the note</a>`:""}
+        <a class="btn btn--primary btn--sm" href="#/quiz/${q.id}">${Auth.canManage?"Manage":st==="cleared"?"Play again":st==="tried"?"Retry":"Start quest"} ${I.chev}</a>`}
+      </div></div>`;
+  };
+  return `<div class="section-h"><h2>Daily quests</h2><span class="count">${quests.length}</span></div>
+    <p class="muted" style="margin:-.4rem 0 .8rem;font-size:.9rem">A new topic unlocks every morning. Read the faculty note, then clear its 10-question quest.</p>
+    <div class="qprog card card--pad">
+      <div class="qprog__top"><b>${cleared} of ${quests.length} cleared</b><span class="muted">${opened} unlocked${nextLocked?` · next unlocks ${fmtDT(nextLocked.opens_at)}`:""}</span></div>
+      <div class="qprog__track"><div style="width:${Math.round(cleared/quests.length*100)}%"></div></div>
+    </div>
+    <div class="questlist" style="margin-bottom:1.6rem">${quests.map(card).join("")}</div>`;
+}
+
 function quizRow(q){
   return `<div class="rowc" data-open-quiz="${q.id}" style="cursor:pointer">
     <div class="rowc__ic">${I.quiz}</div>
@@ -2223,6 +2266,11 @@ async function viewQuiz(mount,r){
   if(!q){ mount.innerHTML=emptyBlock("Quiz not found",""); return; }
   if(Auth.canManage) return manageQuiz(mount,q);
   if(q.is_contest) return contestFlow(mount,q);
+  if(q.quest_day!=null && q.opens_at && new Date(q.opens_at)>Date.now()){
+    mount.innerHTML=`<button class="btn btn--ghost btn--sm" data-back style="margin-bottom:1rem">${I.back} All quizzes</button>
+      <div class="empty">${I.lock||I.clock}<h3>🔒 ${esc(q.title)}</h3><p>This quest unlocks on ${fmtDT(q.opens_at)}.</p></div>`;
+    $("[data-back]").addEventListener("click",()=>location.hash="#/quizzes"); return;
+  }
   const questions=await db.quizQuestions(q.id);
   runPractice(mount,q,questions);
 }
@@ -3152,7 +3200,7 @@ async function viewSession(mount,r){
       ${t.c==='ev-lab'?`<p class="muted" style="margin:.8rem 0 0">Self-paced lab — revise the module and complete the assigned exercises (see Assignments).</p>`:""}
     </div>
     ${Auth.canManage?`<div style="margin-top:1rem"><button class="btn btn--ghost btn--sm" data-edit>${I.edit} Edit session</button></div>`:""}`;
-  $("[data-back]").addEventListener("click",()=>location.hash='#/schedule');
+  $("[data-back]").addEventListener("click",()=>location.hash='#/recordings');
   $("[data-edit]")?.addEventListener("click",()=>editSession(s.course_id,s));
 }
 
