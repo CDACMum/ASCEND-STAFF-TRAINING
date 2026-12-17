@@ -447,9 +447,9 @@ const db = {
   },
   async capTeams(){
     if(DEMO) return [];
-    const {data,error}=await sb.from("capstone_teams").select("id,team_no,name,capstone_team_members(user_id)").order("team_no");
+    const {data,error}=await sb.from("capstone_teams").select("id,team_no,name,capstone_ids,capstone_team_members(user_id)").order("team_no");
     if(error) throw error;
-    return (data||[]).map(t=>({id:t.id,team_no:t.team_no,name:t.name,members:(t.capstone_team_members||[]).map(m=>m.user_id)}));
+    return (data||[]).map(t=>({id:t.id,team_no:t.team_no,name:t.name,capstone_ids:t.capstone_ids||[],members:(t.capstone_team_members||[]).map(m=>m.user_id)}));
   },
   async myCapstone(capId,userId){
     if(DEMO) return DemoStore.capstone_submissions.find(s=>s.capstone_id===capId && s.user_id===userId)||null;
@@ -970,6 +970,8 @@ async function dashStaff(mount){
   const submittedIds=new Set(mine.map(m=>m.assignment_id));
   const pending=assignments.filter(a=>a.is_open && !submittedIds.has(a.id));
   const cap=capstones[0];
+  const _teams=await db.capTeams().catch(()=>[]); const _mt=_teams.find(t=>t.members.includes(Auth.user.id));
+  if(_mt&&(_mt.capstone_ids||[]).length){ const keep=capstones.filter(c=>_mt.capstone_ids.includes(c.id)); capstones.length=0; capstones.push(...keep); }
   const myCaps=await Promise.all(capstones.map(c=>db.myCapstone(c.id,Auth.user.id).catch(()=>null)));
   let upcoming=null;
   const allS=await db.allSessions().catch(()=>[]);
@@ -2985,14 +2987,48 @@ function capRubricTable(cap,scores){
 }
 function capDatasetChips(cap){
   const ds=cap.dataset||[]; if(!ds.length) return "";
-  return `<div class="stack" style="gap:.4rem">${ds.map(([f,d])=>`<div class="capds">
-    <a class="mchip" href="${CAP_DATA_BASE}${encodeURIComponent(f)}" download>${I.file} ${esc(f)}</a>
+  return `<div class="stack" style="gap:.4rem">${ds.map(([f,d,u])=>`<div class="capds">
+    <a class="mchip" href="${u?esc(u):CAP_DATA_BASE+encodeURIComponent(f)}" target="_blank" rel="noopener">${I.file} ${esc(f)} ${I.ext}</a>
     <span class="muted">${esc(d)}</span></div>`).join("")}</div>`;
 }
 function capMemberChips(ids,pmap,me){
   return `<div class="capmem">${ids.map(id=>{const p=pmap[id]||{};return `<div class="capmem__p${id===me?" is-me":""}">
     <div class="avatar">${esc((p.full_name||"?").split(/\s+/).map(w=>w[0]).slice(0,2).join("").toUpperCase())}</div>
     <div><b>${esc(p.full_name||"Member")}${id===me?" (you)":""}</b><div class="muted">${esc([p.designation,p.team].filter(Boolean).join(" · "))}</div></div></div>`;}).join("")}</div>`;
+}
+
+
+/* rich capstone guide: turns the plain guidelines text into cards */
+const CAP_THEME={A:["#5a2f9e","#f2661f","🛡️"],B:["#0f766e","#f59e0b","⚡"],C:["#1d4ed8","#ec4899","👥"],D:["#b45309","#10b981","🚚"]};
+function capGuideHTML(cap){
+  const txt=(cap.guidelines||"").replace(/\r/g,"");
+  const secs=[]; let cur={h:"",lines:[]};
+  txt.split("\n").forEach(l=>{ const t=l.trim();
+    if(/^[A-Z][A-Z0-9 &'’\-—,]{3,}(\s*\(.*\))?$/.test(t) && !/^RUBRIC/.test(t)){ secs.push(cur); cur={h:t,lines:[]}; }
+    else if(/^RUBRIC/.test(t)){ secs.push(cur); cur={h:"__RUBRIC__",lines:[]}; }
+    else cur.lines.push(l); });
+  secs.push(cur);
+  const link=(t)=>esc(t).replace(/(https?:\/\/[^\s]+)/g,'<a href="$1" target="_blank" rel="noopener">$1</a>');
+  const bullets=(ls)=>ls.filter(x=>x.trim()).map(x=>x.trim().replace(/^[•\-]\s*/,""));
+  const out=[];
+  for(const sc of secs){
+    const body=sc.lines.join("\n").trim(); if(!sc.h && !body) continue;
+    const H=sc.h;
+    if(!H){ const m=body.match(/https?:\/\/\S+/); if(m) out.push(`<a class="capdl" href="${esc(m[0])}" target="_blank" rel="noopener">${I.drive} <span><b>Download the datasets</b><small>Google Drive folder · all files for this project</small></span> ${I.ext}</a>`); continue; }
+    if(H==="__RUBRIC__") continue;
+    if(/MONEY/.test(H)){ out.push(`<div class="capsec"><h4>💰 The money</h4><div class="capmoney">${bullets(sc.lines).map(b=>`<div class="capmoney__c">${link(b)}</div>`).join("")}</div></div>`); continue; }
+    if(/QUESTION/.test(H)){ const qs=bullets(sc.lines).map(b=>b.replace(/^\d+\.\s*/,""));
+      out.push(`<div class="capsec"><h4>🎯 ${esc(H.charAt(0)+H.slice(1).toLowerCase())}</h4><ol class="capq">${qs.map((q,i)=>`<li><span>${i+1}</span><p>${link(q)}</p></li>`).join("")}</ol></div>`); continue; }
+    if(/^THE DATA/.test(H)){ const items=bullets(sc.lines); const files=items.filter(x=>/^\d+\./.test(x)), notes=items.filter(x=>!/^\d+\./.test(x));
+      out.push(`<div class="capsec"><h4>🗂️ The data <small class="muted">${esc((H.match(/\((.*)\)/)||[,''])[1])}</small></h4><div class="capfiles">${files.map(f=>{const m=f.replace(/^\d+\.\s*/,"").match(/^(.+?)\s+—\s+(.*)$/);
+        return m?`<div class="capfile"><code>${esc(m[1])}</code><p>${esc(m[2])}</p></div>`:`<div class="capfile"><p>${esc(f)}</p></div>`;}).join("")}</div>
+        ${notes.length?`<div class="capwarn">⚠️ ${notes.map(esc).join(" ")}</div>`:""}</div>`); continue; }
+    if(/HANDS IN|DELIVERABLE/.test(H)){ const items=bullets(sc.lines).map(b=>b.replace(/^\d+\.\s*/,""));
+      out.push(`<div class="capsec"><h4>📦 What your team hands in</h4><ul class="capcheck">${items.map(x=>`<li>${link(x)}</li>`).join("")}</ul></div>`); continue; }
+    if(/RULES/.test(H)){ out.push(`<div class="capsec"><h4>📏 Ground rules</h4><ul class="capbul">${bullets(sc.lines).map(x=>`<li>${link(x)}</li>`).join("")}</ul></div>`); continue; }
+    out.push(`<div class="capsec"><h4>📖 ${esc(H.charAt(0)+H.slice(1).toLowerCase())}</h4>${body.split(/\n+/).map(p=>`<p>${link(p)}</p>`).join("")}</div>`);
+  }
+  return out.join("");
 }
 
 async function viewCapstone(mount){
@@ -3007,10 +3043,12 @@ async function viewCapstone(mount){
   const [teams,people,subs]=await Promise.all([db.capTeams().catch(()=>[]),db.people().catch(()=>[]),db.capSubmissionsFor(null).catch(()=>[])]);
   const pmap=Object.fromEntries(people.map(p=>[p.id,p]));
   const subOf=(capId,teamId)=>subs.find(s=>s.capstone_id===capId && s.team_id===teamId)||null;
-  const projectsHTML=(staffTeam)=>capstones.map(cap=>{
+  const projectsHTML=(staffTeam)=>capstones.filter(cap=>!staffTeam||!(staffTeam.capstone_ids||[]).length||staffTeam.capstone_ids.includes(cap.id)).map(cap=>{
     const sub=staffTeam?subOf(cap.id,staffTeam.id):null;
     const locked=sub && (sub.status==="ai_scored"||sub.status==="reviewed");
-    return `<div class="card capp" data-capcard="${cap.id}">
+    const th=CAP_THEME[cap.code]||["#1f2a44","#f2661f","🚀"];
+    return `<div class="card capp" data-capcard="${cap.id}" style="--c1:${th[0]};--c2:${th[1]}">
+      <div class="capp__band"><span>${th[2]}</span><b>Project ${esc(cap.code||"")}</b></div>
       <div class="capp__head">
         <div class="capp__code">${esc(cap.code||"")}</div>
         <div class="capp__t"><h3>${esc(cap.title.replace(/^Capstone Project [A-Z] — /,""))}</h3>
@@ -3018,9 +3056,8 @@ async function viewCapstone(mount){
         ${Auth.canManage?`<button class="btn btn--ghost btn--sm" data-editcap="${cap.id}">${I.edit} Edit</button>`:""}
       </div>
       <p class="capp__brief">${esc(cap.brief||"")}</p>
-      <div class="capp__sec"><b>Datasets</b>${capDatasetChips(cap)}</div>
-      <details class="capp__det"><summary>Brief, deliverables &amp; rules</summary>
-        <div class="capp__guide">${esc(cap.guidelines||"")}</div></details>
+      <details class="capp__det" ${staffTeam?"open":""}><summary>Full brief — background, data, questions &amp; deliverables</summary>
+        <div class="capguide">${capGuideHTML(cap)}</div></details>
       <details class="capp__det"><summary>Scoring rubric (100 points)</summary>${capRubricTable(cap,null)}</details>
       ${staffTeam?`
       <div class="capp__sub">
@@ -3055,12 +3092,13 @@ async function viewCapstone(mount){
     const ai=await db.capAiReviews().catch(()=>[]);
     const aiOf=Object.fromEntries(ai.map(a=>[a.submission_id,a]));
     const cell=(cap,t)=>{const s=subOf(cap.id,t.id);
+      if((t.capstone_ids||[]).length && !t.capstone_ids.includes(cap.id)) return `<td class="muted">—</td>`;
       return `<td>${capStatusBadge(s,false)}${s?` <button class="btn btn--ghost btn--sm" data-rev="${s.id}">Review</button>`:""}</td>`;};
     const done=subs.filter(s=>s.status==="reviewed").length, waiting=subs.filter(s=>s.status==="submitted").length, drafts=subs.filter(s=>s.status==="ai_scored").length;
     mount.innerHTML=`
-      <div class="page-h"><div><h1>Capstone projects</h1><p>${teams.length} teams · every team does both projects · scored against the rubric (AI draft, trainer approval).</p></div></div>
+      <div class="page-h"><div><h1>Capstone projects</h1><p>${teams.length} teams · ${capstones.length} projects · each team does two · scored against the rubric (AI draft, trainer approval).</p></div></div>
       <div class="capstat">
-        <div><b>${subs.length}</b><span>submissions of ${teams.length*capstones.length}</span></div>
+        <div><b>${subs.length}</b><span>submissions of ${teams.reduce((a,t)=>a+((t.capstone_ids||[]).length||capstones.length),0)}</span></div>
         <div><b>${waiting}</b><span>waiting for AI scoring</span></div>
         <div><b>${drafts}</b><span>AI drafts to approve</span></div>
         <div><b>${done}</b><span>scores published</span></div></div>
@@ -3084,18 +3122,18 @@ async function viewCapstone(mount){
   /* ---------------- staff view ---------------- */
   const myTeam=teams.find(t=>t.members.includes(Auth.user.id));
   mount.innerHTML=`
-    <div class="page-h"><div><h1>Capstone projects</h1><p>Two industry projects, done in teams. Both are due ${fmtDate(capstones[0].due_at)}.</p></div></div>
+    <div class="page-h"><div><h1>Capstone projects</h1><p>Two industry projects for your team, due ${fmtDate(capstones[0].due_at)}.</p></div></div>
     ${myTeam?`<div class="hero" data-accent="flame">
         <div class="kicker">Your capstone team</div>
         <h2>${esc(myTeam.name)}</h2>
-        <p>You will build both projects together. Every member must be able to explain all of the work in the viva.</p>
+        <p>You will build your two projects together. Every member must be able to explain all of the work in the viva.</p>
         <div class="peak" style="color:rgba(255,255,255,.16)">${I.rocket}</div></div>
       ${capMemberChips(myTeam.members,pmap,Auth.user.id)}`
       :`<div class="card card--pad">You are not in a capstone team yet. Please contact the programme office.</div>`}
-    <div class="section-h"><h2>The two projects</h2></div>
+    <div class="section-h"><h2>Your team's two projects</h2></div>
     <div class="stack">${projectsHTML(myTeam||null)}</div>
     <details class="card card--pad capall"><summary><b>All teams</b> <span class="count">${teams.length}</span></summary>
-      <div class="capall__grid">${teams.map(t=>`<div class="capall__t${myTeam&&t.id===myTeam.id?" is-me":""}"><b>${esc(t.name)}</b>
+      <div class="capall__grid">${teams.map(t=>`<div class="capall__t${myTeam&&t.id===myTeam.id?" is-me":""}"><b>${esc(t.name)}</b> <span class="muted">· ${(t.capstone_ids||[]).map(id=>"Project "+esc(capstones.find(c=>c.id===id)?.code||"")).join(" + ")}</span>
         <div class="muted">${t.members.map(id=>esc(pmap[id]?.full_name||"?")).join(" · ")}</div></div>`).join("")}</div></details>`;
   mount.querySelectorAll("[data-capsubmit]").forEach(btn=>btn.addEventListener("click",async e=>{
     e.preventDefault();
