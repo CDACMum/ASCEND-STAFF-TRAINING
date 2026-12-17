@@ -445,14 +445,31 @@ const db = {
     const {data,error}=await sb.from("capstones").select("*").eq("id",id).single();
     if(error) throw error; return data;
   },
+  async capTeams(){
+    if(DEMO) return [];
+    const {data,error}=await sb.from("capstone_teams").select("id,team_no,name,capstone_team_members(user_id)").order("team_no");
+    if(error) throw error;
+    return (data||[]).map(t=>({id:t.id,team_no:t.team_no,name:t.name,members:(t.capstone_team_members||[]).map(m=>m.user_id)}));
+  },
   async myCapstone(capId,userId){
     if(DEMO) return DemoStore.capstone_submissions.find(s=>s.capstone_id===capId && s.user_id===userId)||null;
-    const {data,error}=await sb.from("capstone_submissions").select("*").eq("capstone_id",capId).eq("user_id",userId).maybeSingle();
+    const tm=await sb.from("capstone_team_members").select("team_id").eq("user_id",userId).maybeSingle();
+    let q=sb.from("capstone_submissions").select("*").eq("capstone_id",capId);
+    q=tm.data?q.eq("team_id",tm.data.team_id):q.eq("user_id",userId);
+    const {data,error}=await q.maybeSingle();
     if(error) throw error; return data;
   },
   async capSubmissionsFor(capId){
     if(DEMO) return DemoStore.capstone_submissions.filter(s=>s.capstone_id===capId);
-    const {data,error}=await sb.from("capstone_submissions").select("*").eq("capstone_id",capId).order("submitted_at");
+    let q=sb.from("capstone_submissions").select("*").order("submitted_at");
+    if(capId) q=q.eq("capstone_id",capId);
+    const {data,error}=await q;
+    if(error) throw error; return data;
+  },
+  async submitTeamCapstone({capstone_id,team_id,summary,git_url,drive_url,recording_url,contribution,project_title}){
+    const payload={capstone_id,team_id,user_id:Auth.user.id,project_title:project_title||"",summary:summary||"",git_url:git_url||"",
+      drive_url:drive_url||"",recording_url:recording_url||"",contribution:contribution||"",status:"submitted",submitted_at:new Date().toISOString()};
+    const {data,error}=await sb.from("capstone_submissions").upsert(payload,{onConflict:"capstone_id,team_id"}).select().single();
     if(error) throw error; return data;
   },
   async submitCapstone({capstone_id,user_id,project_title,summary,git_url,drive_url,recording_url}){
@@ -467,9 +484,16 @@ const db = {
       {capstone_id,user_id,...payload},{onConflict:"capstone_id,user_id"}).select().single();
     if(error) throw error; return data;
   },
-  async reviewCapstone(id,{status,grade,feedback}){
-    if(DEMO){ const s=DemoStore.capstone_submissions.find(x=>x.id===id); Object.assign(s,{status,grade,feedback,reviewed_at:new Date().toISOString()}); return s; }
-    const {data,error}=await sb.from("capstone_submissions").update({status,grade,feedback,reviewed_at:new Date().toISOString()}).eq("id",id).select().single();
+  async capAiReviews(){
+    if(DEMO) return [];
+    const {data,error}=await sb.from("capstone_ai_reviews").select("*");
+    if(error) throw error; return data||[];
+  },
+  async reviewCapstone(id,{status,grade,feedback,rubric_scores}){
+    const row={status,grade,feedback,reviewed_at:new Date().toISOString()};
+    if(rubric_scores!==undefined) row.rubric_scores=rubric_scores;
+    if(DEMO){ const s=DemoStore.capstone_submissions.find(x=>x.id===id); Object.assign(s,row); return s; }
+    const {data,error}=await sb.from("capstone_submissions").update(row).eq("id",id).select().single();
     if(error) throw error; return data;
   },
   /* ---- forum ---- */
@@ -846,7 +870,7 @@ function navForRole(){
     {name:"quizzes",label:"Quizzes & contests",icon:I.quiz},
     {name:"leaderboard",label:"Leaderboard",icon:I.trophy},
     {name:"playground",label:"Python playground",icon:I.git},
-    {name:"capstone",label:"Capstone project",icon:I.rocket},
+    {name:"capstone",label:"Capstone projects",icon:I.rocket},
     {name:"forum",label:"Discussion forum",icon:I.chat},
   ];
   const staffExtra=[{name:"submissions",label:"My submissions",icon:I.inbox},{name:"results",label:"My test results",icon:I.award},{name:"attendance",label:"My attendance",icon:I.cal}];
@@ -946,7 +970,7 @@ async function dashStaff(mount){
   const submittedIds=new Set(mine.map(m=>m.assignment_id));
   const pending=assignments.filter(a=>a.is_open && !submittedIds.has(a.id));
   const cap=capstones[0];
-  const myCap=cap?await db.myCapstone(cap.id,Auth.user.id).catch(()=>null):null;
+  const myCaps=await Promise.all(capstones.map(c=>db.myCapstone(c.id,Auth.user.id).catch(()=>null)));
   let upcoming=null;
   const allS=await db.allSessions().catch(()=>[]);
   for(const s of allS){ if(s.scheduled_at && !isPast(s.scheduled_at)){ if(!upcoming||new Date(s.scheduled_at)<new Date(upcoming.scheduled_at)){ const c=courses.find(x=>x.id===s.course_id); upcoming={...s,course:c?.title||""}; } } }
@@ -983,17 +1007,17 @@ async function dashStaff(mount){
     <div class="stack">${pending.slice(0,3).map(a=>assignmentRow(a,courses)).join("")}</div>`:""}
 
     ${cap?`
-    <div class="section-h"><h2>Capstone project</h2></div>
-    <div class="rowc" data-cap style="cursor:pointer">
+    <div class="section-h"><h2>Capstone projects</h2></div>
+    <div class="stack">${capstones.map((c,i)=>`<div class="rowc" data-cap style="cursor:pointer">
       <div class="rowc__ic">${I.rocket}</div>
-      <div class="rowc__main"><h4>${esc(cap.title)}</h4>
-        <div class="sub"><span>Due ${fmtDate(cap.due_at)}</span><span>${cap.points} pts</span></div></div>
-      <div class="rowc__act">${myCap?statusBadge(myCap):`<span class="badge due">Not started</span>`} <span style="color:var(--muted-2)">${I.chev}</span></div>
-    </div>`:""}
+      <div class="rowc__main"><h4>${esc(c.title)}</h4>
+        <div class="sub"><span>Due ${fmtDate(c.due_at)}</span><span>${c.points} pts</span><span>team project</span></div></div>
+      <div class="rowc__act">${myCaps[i]?capStatusBadge(myCaps[i],true):`<span class="badge due">Not started</span>`} <span style="color:var(--muted-2)">${I.chev}</span></div>
+    </div>`).join("")}</div>`:""}
   `;
   wireCourseOpen(mount);
   mount.querySelectorAll("[data-open-assign]").forEach(el=>el.addEventListener("click",()=>location.hash=`#/assignment/${el.dataset.openAssign}`));
-  $("[data-cap]")?.addEventListener("click",()=>location.hash="#/capstone");
+  mount.querySelectorAll("[data-cap]").forEach(el=>el.addEventListener("click",()=>location.hash="#/capstone"));
   const _cb=contestBannerHTML(quizzes);
   if(_cb){ mount.insertAdjacentHTML("afterbegin",_cb); $("[data-cbanner]").addEventListener("click",e=>location.hash=`#/quiz/${e.currentTarget.dataset.cbanner}`); }
 }
@@ -2940,106 +2964,193 @@ function contestBannerHTML(quizzes){
 }
 
 /* =============================================================== CAPSTONE */
+const CAP_DATA_BASE="capstone-data/";
+function capStatusBadge(s,forStaff){
+  if(!s) return `<span class="badge closed">Not submitted</span>`;
+  if(s.status==="reviewed") return `<span class="badge reviewed">Scored</span>`+(s.grade!=null?` <span class="badge grade">${s.grade} / 100</span>`:"");
+  if(s.status==="returned") return `<span class="badge returned">Returned — please update</span>`;
+  if(s.status==="ai_scored") return forStaff?`<span class="badge submitted">Being scored</span>`:`<span class="badge ai">AI draft ready</span>`;
+  return `<span class="badge submitted">Submitted</span>`;
+}
+function capRubricTable(cap,scores){
+  const rb=cap.rubric||[]; if(!rb.length) return "";
+  const sc=Object.fromEntries((scores||[]).map(x=>[x.key,x]));
+  return `<div class="tablewrap capr"><table>
+    <thead><tr><th>Criterion</th><th style="width:5.5rem">${scores?"Score":"Points"}</th><th>${scores?"Comment":"What an excellent submission shows"}</th></tr></thead>
+    <tbody>${rb.map(r=>`<tr><td><b>${esc(r.criterion)}</b></td>
+      <td>${scores?`<b>${sc[r.key]?.points??"—"}</b> / ${r.max}`:r.max}</td>
+      <td class="muted">${esc(scores?(sc[r.key]?.comment||""):r.excellent)}</td></tr>`).join("")}
+      <tr class="capr__tot"><td><b>Total</b></td><td><b>${scores?(scores.reduce((a,x)=>a+(+x.points||0),0)):rb.reduce((a,r)=>a+r.max,0)}</b> / ${rb.reduce((a,r)=>a+r.max,0)}</td><td></td></tr>
+    </tbody></table></div>`;
+}
+function capDatasetChips(cap){
+  const ds=cap.dataset||[]; if(!ds.length) return "";
+  return `<div class="stack" style="gap:.4rem">${ds.map(([f,d])=>`<div class="capds">
+    <a class="mchip" href="${CAP_DATA_BASE}${encodeURIComponent(f)}" download>${I.file} ${esc(f)}</a>
+    <span class="muted">${esc(d)}</span></div>`).join("")}</div>`;
+}
+function capMemberChips(ids,pmap,me){
+  return `<div class="capmem">${ids.map(id=>{const p=pmap[id]||{};return `<div class="capmem__p${id===me?" is-me":""}">
+    <div class="avatar">${esc((p.full_name||"?").split(/\s+/).map(w=>w[0]).slice(0,2).join("").toUpperCase())}</div>
+    <div><b>${esc(p.full_name||"Member")}${id===me?" (you)":""}</b><div class="muted">${esc([p.designation,p.team].filter(Boolean).join(" · "))}</div></div></div>`;}).join("")}</div>`;
+}
+
 async function viewCapstone(mount){
   const capstones=await db.capstones();
   if(!capstones.length){
-    mount.innerHTML=`<div class="page-h"><div><h1>Capstone project</h1><p>The programme's final project.</p></div>
+    mount.innerHTML=`<div class="page-h"><div><h1>Capstone projects</h1><p>The programme's final projects.</p></div>
       ${Auth.canManage?`<button class="btn btn--primary" data-add>${I.plus} Create capstone</button>`:""}</div>
-      ${emptyBlock("No capstone yet","Trainers can define the capstone project here.",I.rocket)}`;
+      ${emptyBlock("No capstone yet","Trainers can define the capstone projects here.",I.rocket)}`;
     $("[data-add]")?.addEventListener("click",()=>editCapstone(null));
     return;
   }
-  const cap=capstones[0];
-
-  if(Auth.canManage){
-    const [subs,people]=await Promise.all([db.capSubmissionsFor(cap.id),db.people().catch(()=>[])]);
-    const pmap=Object.fromEntries(people.map(p=>[p.id,p]));
-    mount.innerHTML=`
-      <div class="page-h"><div><h1>Capstone project</h1><p>Define the brief and review project submissions.</p></div>
-        <button class="btn btn--ghost" data-edit>${I.edit} Edit brief</button></div>
-      <div class="hero" data-accent="flame">
-        <div class="kicker">Capstone · Due ${fmtDate(cap.due_at)} · ${cap.points} pts</div>
-        <h2>${esc(cap.title)}</h2><p>${esc(cap.brief||"")}</p>
-        <div class="peak" style="color:rgba(255,255,255,.16)">${I.rocket}</div>
+  const [teams,people,subs]=await Promise.all([db.capTeams().catch(()=>[]),db.people().catch(()=>[]),db.capSubmissionsFor(null).catch(()=>[])]);
+  const pmap=Object.fromEntries(people.map(p=>[p.id,p]));
+  const subOf=(capId,teamId)=>subs.find(s=>s.capstone_id===capId && s.team_id===teamId)||null;
+  const projectsHTML=(staffTeam)=>capstones.map(cap=>{
+    const sub=staffTeam?subOf(cap.id,staffTeam.id):null;
+    const locked=sub && (sub.status==="ai_scored"||sub.status==="reviewed");
+    return `<div class="card capp" data-capcard="${cap.id}">
+      <div class="capp__head">
+        <div class="capp__code">${esc(cap.code||"")}</div>
+        <div class="capp__t"><h3>${esc(cap.title.replace(/^Capstone Project [A-Z] — /,""))}</h3>
+          <div class="sub"><span>Due ${fmtDate(cap.due_at)}</span><span>${cap.points} pts</span>${staffTeam?`<span>${capStatusBadge(sub,true)}</span>`:""}</div></div>
+        ${Auth.canManage?`<button class="btn btn--ghost btn--sm" data-editcap="${cap.id}">${I.edit} Edit</button>`:""}
       </div>
-      ${cap.guidelines?`<div class="card card--pad" style="margin-top:1rem"><b>Guidelines</b><p style="white-space:pre-wrap;color:var(--muted);margin:.5rem 0 0">${esc(cap.guidelines)}</p></div>`:""}
-      <div class="section-h"><h2>Project submissions</h2><span class="count">${subs.length}</span></div>
-      ${subs.length?`<div class="tablewrap"><table>
-        <thead><tr><th>Member</th><th>Project</th><th>Links</th><th>Status</th><th>Grade</th><th></th></tr></thead>
-        <tbody>${subs.map(s=>{const p=pmap[s.user_id]||{};return `<tr>
-          <td class="who">${esc(p.full_name||s.user_id)}</td>
-          <td>${esc(s.project_title||"—")}</td>
-          <td>${linkChips(s)}</td>
-          <td>${statusBadge({status:s.status})}</td>
-          <td>${s.grade!=null?`<b>${s.grade}</b>`:"—"}</td>
-          <td style="text-align:right"><button class="btn btn--ghost btn--sm" data-rev="${s.id}">Review</button></td></tr>`;}).join("")}</tbody>
-      </table></div>`:emptyBlock("No project submissions yet","They'll appear here once people submit.",I.rocket)}`;
-    $("[data-edit]").addEventListener("click",()=>editCapstone(cap));
-    mount.querySelectorAll("[data-rev]").forEach(b=>b.addEventListener("click",()=>reviewCapstoneSub(subs.find(s=>s.id===b.dataset.rev),pmap,cap.points,()=>render())));
+      <p class="capp__brief">${esc(cap.brief||"")}</p>
+      <div class="capp__sec"><b>Datasets</b>${capDatasetChips(cap)}</div>
+      <details class="capp__det"><summary>Brief, deliverables &amp; rules</summary>
+        <div class="capp__guide">${esc(cap.guidelines||"")}</div></details>
+      <details class="capp__det"><summary>Scoring rubric (100 points)</summary>${capRubricTable(cap,null)}</details>
+      ${staffTeam?`
+      <div class="capp__sub">
+        ${sub&&sub.status==="reviewed"?`
+          <div class="capp__score"><div class="capp__big">${sub.grade??"—"}<span>/100</span></div>
+            <div><b>Your team's score</b><div class="muted">Scored ${fmtDT(sub.reviewed_at)}</div></div></div>
+          ${capRubricTable(cap,sub.rubric_scores||[])}
+          ${sub.feedback?`<div class="capp__fb"><b>Feedback</b><p>${esc(sub.feedback)}</p></div>`:""}`:""}
+        ${sub&&sub.status==="returned"&&sub.feedback?`<div class="capp__fb"><b>Returned with feedback</b><p>${esc(sub.feedback)}</p></div>`:""}
+        ${locked?`
+          <div class="muted" style="margin-top:.6rem">Submitted ${fmtDT(sub.submitted_at)}${pmap[sub.user_id]?` by ${esc(pmap[sub.user_id].full_name)}`:""}. ${sub.status==="ai_scored"?"It is being scored and can no longer be changed.":""}</div>
+          ${linkChips(sub)}`:`
+        <form data-capform="${cap.id}">
+          <div class="muted" style="font-size:.85rem;margin-bottom:.6rem">One submission per team — any member can submit or update it until it is scored.${sub?` Last saved ${fmtDT(sub.submitted_at)}${pmap[sub.user_id]?` by ${esc(pmap[sub.user_id].full_name)}`:""}.`:""}</div>
+          <div class="field"><label>Git repository link <span class="hint">required · public</span></label>
+            <input class="input" name="git" type="url" placeholder="https://github.com/your-team/project" value="${esc(sub?.git_url||"")}"/></div>
+          <div class="field"><label>Google Drive link <span class="hint">required · report + deck, "anyone with the link can view"</span></label>
+            <input class="input" name="drive" type="url" placeholder="https://drive.google.com/…" value="${esc(sub?.drive_url||"")}"/></div>
+          <div class="field"><label>Demo recording link <span class="hint">optional · 6–8 min</span></label>
+            <input class="input" name="rec" type="url" placeholder="https://…" value="${esc(sub?.recording_url||"")}"/></div>
+          <div class="field"><label>Summary <span class="hint">headline results in 4–6 lines</span></label>
+            <textarea name="summary" rows="4" placeholder="Champion model, key metric on the test set, the business recommendation…">${esc(sub?.summary||"")}</textarea></div>
+          <div class="field"><label>Team contribution statement <span class="hint">required · who did what</span></label>
+            <textarea name="contrib" rows="3" placeholder="Name — EDA, feature engineering…&#10;Name — modelling, MLflow…&#10;Name — API, Docker, report…">${esc(sub?.contribution||"")}</textarea></div>
+          <button class="btn btn--primary" data-capsubmit="${cap.id}">${sub?"Update team submission":"Submit for the team"}</button>
+        </form>`}
+      </div>`:""}
+    </div>`;}).join("");
+
+  /* ---------------- trainer / admin view ---------------- */
+  if(Auth.canManage){
+    const ai=await db.capAiReviews().catch(()=>[]);
+    const aiOf=Object.fromEntries(ai.map(a=>[a.submission_id,a]));
+    const cell=(cap,t)=>{const s=subOf(cap.id,t.id);
+      return `<td>${capStatusBadge(s,false)}${s?` <button class="btn btn--ghost btn--sm" data-rev="${s.id}">Review</button>`:""}</td>`;};
+    const done=subs.filter(s=>s.status==="reviewed").length, waiting=subs.filter(s=>s.status==="submitted").length, drafts=subs.filter(s=>s.status==="ai_scored").length;
+    mount.innerHTML=`
+      <div class="page-h"><div><h1>Capstone projects</h1><p>${teams.length} teams · every team does both projects · scored against the rubric (AI draft, trainer approval).</p></div></div>
+      <div class="capstat">
+        <div><b>${subs.length}</b><span>submissions of ${teams.length*capstones.length}</span></div>
+        <div><b>${waiting}</b><span>waiting for AI scoring</span></div>
+        <div><b>${drafts}</b><span>AI drafts to approve</span></div>
+        <div><b>${done}</b><span>scores published</span></div></div>
+      <div class="muted" style="margin:.2rem 0 1rem;font-size:.88rem">AI scoring: ask Claude in the ASCEND project to "score the new capstone submissions". It reads each repository and report, scores every rubric criterion with comments and saves a draft here. Open <b>Review</b> to adjust the marks and publish them to the team.</div>
+      <div class="section-h"><h2>Teams</h2><span class="count">${teams.length}</span></div>
+      ${teams.length?`<div class="tablewrap"><table>
+        <thead><tr><th>Team</th><th>Members</th>${capstones.map(c=>`<th>Project ${esc(c.code||"")}</th>`).join("")}</tr></thead>
+        <tbody>${teams.map(t=>`<tr><td class="who"><b>${esc(t.name)}</b></td>
+          <td>${t.members.map(id=>esc(pmap[id]?.full_name||"?")).join(", ")}</td>
+          ${capstones.map(c=>cell(c,t)).join("")}</tr>`).join("")}</tbody></table></div>`
+        :emptyBlock("No teams yet","Teams are drawn by the programme office.",I.rocket)}
+      <div class="section-h"><h2>Projects</h2></div>
+      <div class="stack">${projectsHTML(null)}</div>`;
+    mount.querySelectorAll("[data-editcap]").forEach(b=>b.addEventListener("click",()=>editCapstone(capstones.find(c=>c.id===b.dataset.editcap))));
+    mount.querySelectorAll("[data-rev]").forEach(b=>b.addEventListener("click",()=>{
+      const s=subs.find(x=>x.id===b.dataset.rev);
+      reviewCapstoneSub(s,capstones.find(c=>c.id===s.capstone_id),teams.find(t=>t.id===s.team_id),pmap,aiOf[s.id],()=>render());}));
     return;
   }
 
-  const sub=await db.myCapstone(cap.id,Auth.user.id).catch(()=>null);
+  /* ---------------- staff view ---------------- */
+  const myTeam=teams.find(t=>t.members.includes(Auth.user.id));
   mount.innerHTML=`
-    <div class="hero" data-accent="flame">
-      <div class="kicker">Capstone · Due ${fmtDate(cap.due_at)} · ${cap.points} pts</div>
-      <h2>${esc(cap.title)}</h2><p>${esc(cap.brief||"")}</p>
-      <div class="peak" style="color:rgba(255,255,255,.16)">${I.rocket}</div>
-    </div>
-    ${cap.guidelines?`<div class="card card--pad" style="margin-top:1rem"><b>Guidelines &amp; deliverables</b><p style="white-space:pre-wrap;color:var(--muted);margin:.5rem 0 0">${esc(cap.guidelines)}</p></div>`:""}
-
-    <div class="section-h"><h2>Your project submission</h2></div>
-    <div class="card card--pad">
-      ${sub?`<div class="between" style="margin-bottom:1rem">
-        <div>${statusBadge(sub)}<div class="muted" style="font-size:.85rem;margin-top:.35rem">Submitted ${fmtDT(sub.submitted_at)}</div></div>
-        ${linkChips(sub)}</div>
-        ${sub.feedback?`<div class="card--pad" style="background:var(--paper-2);border-radius:12px;margin-bottom:1rem">
-          <b style="font-size:.85rem">Feedback from reviewer</b><p class="muted" style="margin:.3rem 0 0;white-space:pre-wrap">${esc(sub.feedback)}</p></div>`:""}`:""}
-      <form data-cform>
-        <div class="field"><label>Project title <span class="hint">required</span></label>
-          <input class="input" name="ptitle" value="${esc(sub?.project_title||"")}" placeholder="e.g. Auto-roster generator"/></div>
-        <div class="field"><label>Summary <span class="hint">what it does &amp; the problem it solves</span></label>
-          <textarea name="summary" placeholder="A short description of your project…">${esc(sub?.summary||"")}</textarea></div>
-        <div class="field"><label>Git repository link</label>
-          <input class="input" name="git" type="url" placeholder="https://github.com/you/your-capstone" value="${esc(sub?.git_url||"")}"/></div>
-        <div class="field"><label>Google Drive link <span class="hint">write-up / slides</span></label>
-          <input class="input" name="drive" type="url" placeholder="https://drive.google.com/…" value="${esc(sub?.drive_url||"")}"/></div>
-        <div class="field"><label>Demo recording link <span class="hint">5–8 min walkthrough</span></label>
-          <input class="input" name="rec" type="url" placeholder="https://…" value="${esc(sub?.recording_url||"")}"/></div>
-        <button class="btn btn--primary" data-submit>${sub?"Update project":"Submit project"}</button>
-      </form>
-    </div>`;
-  $("[data-submit]").addEventListener("click", async (e)=>{
+    <div class="page-h"><div><h1>Capstone projects</h1><p>Two industry projects, done in teams. Both are due ${fmtDate(capstones[0].due_at)}.</p></div></div>
+    ${myTeam?`<div class="hero" data-accent="flame">
+        <div class="kicker">Your capstone team</div>
+        <h2>${esc(myTeam.name)}</h2>
+        <p>You will build both projects together. Every member must be able to explain all of the work in the viva.</p>
+        <div class="peak" style="color:rgba(255,255,255,.16)">${I.rocket}</div></div>
+      ${capMemberChips(myTeam.members,pmap,Auth.user.id)}`
+      :`<div class="card card--pad">You are not in a capstone team yet. Please contact the programme office.</div>`}
+    <div class="section-h"><h2>The two projects</h2></div>
+    <div class="stack">${projectsHTML(myTeam||null)}</div>
+    <details class="card card--pad capall"><summary><b>All teams</b> <span class="count">${teams.length}</span></summary>
+      <div class="capall__grid">${teams.map(t=>`<div class="capall__t${myTeam&&t.id===myTeam.id?" is-me":""}"><b>${esc(t.name)}</b>
+        <div class="muted">${t.members.map(id=>esc(pmap[id]?.full_name||"?")).join(" · ")}</div></div>`).join("")}</div></details>`;
+  mount.querySelectorAll("[data-capsubmit]").forEach(btn=>btn.addEventListener("click",async e=>{
     e.preventDefault();
-    const f=$("[data-cform]");
-    const ptitle=f.elements.ptitle.value.trim(), git=f.elements.git.value.trim(), drive=f.elements.drive.value.trim(), rec=f.elements.rec.value.trim();
-    if(!ptitle){ toast("Give your project a title","err"); f.elements.ptitle.focus(); return; }
-    if(!git && !drive && !rec){ toast("Add at least one link (Git, Drive or recording)","err"); return; }
-    for(const v of [git,drive,rec]){ if(v && !isURL(v)){ toast("One of the links isn't a valid URL","err"); return; } }
-    const btn=$("[data-submit]"); btn.disabled=true; btn.textContent="Submitting…";
-    try{ await db.submitCapstone({capstone_id:cap.id,user_id:Auth.user.id,project_title:ptitle,summary:f.elements.summary.value.trim(),git_url:git,drive_url:drive,recording_url:rec}); toast("Capstone submitted"); render(); }
-    catch(err){ toast(err.message||"Couldn't submit","err"); btn.disabled=false; btn.textContent=sub?"Update project":"Submit project"; }
-  });
+    const capId=btn.dataset.capsubmit, f=mount.querySelector(`[data-capform="${capId}"]`);
+    const git=f.elements.git.value.trim(), drive=f.elements.drive.value.trim(), rec=f.elements.rec.value.trim(), contrib=f.elements.contrib.value.trim();
+    if(!git||!isURL(git)){ toast("Add the team's public Git repository link","err"); f.elements.git.focus(); return; }
+    if(!drive||!isURL(drive)){ toast("Add the Google Drive link to your report and deck","err"); f.elements.drive.focus(); return; }
+    if(rec && !isURL(rec)){ toast("The recording link isn't a valid URL","err"); return; }
+    if(contrib.length<20){ toast("Add the team contribution statement — who did what","err"); f.elements.contrib.focus(); return; }
+    const cap=capstones.find(c=>c.id===capId);
+    btn.disabled=true; btn.textContent="Submitting…";
+    try{ await db.submitTeamCapstone({capstone_id:capId,team_id:myTeam.id,project_title:cap.title,summary:f.elements.summary.value.trim(),git_url:git,drive_url:drive,recording_url:rec,contribution:contrib});
+      toast("Submitted for "+myTeam.name); render(); }
+    catch(err){ toast(err.message||"Couldn't submit","err"); btn.disabled=false; btn.textContent="Submit for the team"; }
+  }));
 }
-function reviewCapstoneSub(s,pmap,maxPoints,after){
-  const p=pmap[s.user_id]||{};
-  openModal({title:`Review capstone — ${p.full_name||"Member"}`,wide:true,bodyHTML:`
-    <div style="margin-bottom:.6rem"><b>${esc(s.project_title||"Project")}</b>
-      ${s.summary?`<p class="muted" style="margin:.3rem 0 0">${esc(s.summary)}</p>`:""}</div>
+
+function reviewCapstoneSub(s,cap,team,pmap,ai,after){
+  const rb=cap.rubric||[];
+  const base=s.rubric_scores&&s.rubric_scores.length?s.rubric_scores:(ai?.scores||[]);
+  const sc=Object.fromEntries(base.map(x=>[x.key,x]));
+  openModal({title:`${team?esc(team.name):"Submission"} — Project ${esc(cap.code||"")}`,wide:true,bodyHTML:`
+    <div class="muted" style="margin-bottom:.4rem">Submitted ${fmtDT(s.submitted_at)}${pmap[s.user_id]?` by ${esc(pmap[s.user_id].full_name)}`:""}
+      · members: ${(team?.members||[]).map(id=>esc(pmap[id]?.full_name||"?")).join(", ")}</div>
     ${linkChips(s)}
-    <form data-rf style="margin-top:1rem">
-      <div class="row2">
-        <div class="field"><label>Status</label><select class="input" name="status">
-          ${["submitted","reviewed","returned"].map(o=>`<option value="${o}" ${s.status===o?"selected":""}>${o[0].toUpperCase()+o.slice(1)}</option>`).join("")}</select></div>
-        <div class="field"><label>Grade <span class="hint">out of ${maxPoints||200}</span></label><input class="input" type="number" name="grade" value="${s.grade??""}" min="0" max="${maxPoints||300}"/></div>
-      </div>
-      <div class="field"><label>Feedback</label><textarea name="feedback" placeholder="What was strong, what to improve…">${esc(s.feedback||"")}</textarea></div>
+    ${s.summary?`<div class="capp__fb"><b>Summary</b><p>${esc(s.summary)}</p></div>`:""}
+    ${s.contribution?`<div class="capp__fb"><b>Contribution statement</b><p>${esc(s.contribution)}</p></div>`:""}
+    ${ai?`<div class="capai">AI draft (${esc(ai.model||"Claude")}, ${fmtDT(ai.updated_at)}): <b>${ai.total??"—"} / 100</b>. Adjust anything below, then publish.</div>`
+        :`<div class="capai capai--none">No AI draft yet — ask Claude to score this submission, or score it by hand below.</div>`}
+    <form data-rf>
+      <div class="tablewrap capr"><table><thead><tr><th>Criterion</th><th style="width:6.5rem">Score</th><th>Comment</th></tr></thead><tbody>
+        ${rb.map(r=>`<tr><td><b>${esc(r.criterion)}</b><div class="muted" style="font-size:.78rem">max ${r.max}</div></td>
+          <td><input class="input" type="number" min="0" max="${r.max}" step="0.5" name="p_${r.key}" value="${sc[r.key]?.points??""}"/></td>
+          <td><textarea name="c_${r.key}" rows="2">${esc(sc[r.key]?.comment||"")}</textarea></td></tr>`).join("")}
+        <tr class="capr__tot"><td><b>Total</b></td><td><b data-total>—</b> / 100</td><td></td></tr>
+      </tbody></table></div>
+      <div class="field"><label>Overall feedback to the team</label>
+        <textarea name="feedback" rows="5">${esc(s.feedback||ai?.feedback||"")}</textarea></div>
     </form>`,
-    footerHTML:`<button class="btn btn--ghost" data-cancel>Cancel</button><button class="btn btn--primary" data-save>Save review</button>`});
+    footerHTML:`<button class="btn btn--ghost" data-cancel>Cancel</button>
+      <button class="btn btn--ghost" data-return>Return for changes</button>
+      <button class="btn btn--primary" data-publish>Publish score</button>`});
+  const f=$("[data-rf]");
+  const collect=()=>rb.map(r=>({key:r.key,criterion:r.criterion,max:r.max,points:f.elements["p_"+r.key].value===""?null:Math.min(r.max,Math.max(0,Number(f.elements["p_"+r.key].value))),comment:f.elements["c_"+r.key].value.trim()}));
+  const tot=()=>{const c=collect(); const t=c.reduce((a,x)=>a+(x.points||0),0); $("[data-total]").textContent=c.some(x=>x.points==null)?`${t} (incomplete)`:t; return {c,t};};
+  f.addEventListener("input",tot); tot();
   $("[data-cancel]").addEventListener("click",closeModal);
-  $("[data-save]").addEventListener("click",async()=>{
-    const f=$("[data-rf]");
-    try{ await db.reviewCapstone(s.id,{status:f.elements.status.value,grade:f.elements.grade.value===""?null:Number(f.elements.grade.value),feedback:f.elements.feedback.value.trim()}); toast("Review saved"); closeModal(); after(); }
+  $("[data-return]").addEventListener("click",async()=>{
+    const fb=f.elements.feedback.value.trim(); if(!fb){ toast("Write what the team should change","err"); return; }
+    try{ await db.reviewCapstone(s.id,{status:"returned",grade:null,feedback:fb}); toast("Returned to the team"); closeModal(); after(); }catch(e){ toast(e.message,"err"); }
+  });
+  $("[data-publish]").addEventListener("click",async()=>{
+    const {c,t}=tot();
+    if(c.some(x=>x.points==null)){ toast("Give a score for every criterion","err"); return; }
+    try{ await db.reviewCapstone(s.id,{status:"reviewed",grade:Math.round(t),feedback:f.elements.feedback.value.trim(),rubric_scores:c}); toast("Score published to the team"); closeModal(); after(); }
     catch(e){ toast(e.message,"err"); }
   });
 }

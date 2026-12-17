@@ -1001,3 +1001,38 @@ td .git:hover{text-decoration:underline}
 .quest__act{flex:none;display:flex;gap:.45rem;flex-wrap:wrap;justify-content:flex-end}
 @media (max-width:680px){.quest{flex-wrap:wrap}.quest__act{width:100%;justify-content:flex-start}}
 .quest__act .btn{text-decoration:none}
+
+/* ===================== CAPSTONE TEAMS (Dec 2026) ===================== */
+.badge.ai{background:linear-gradient(100deg,#5a2f9e,#f2661f);color:#fff}
+.capmem{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:.6rem;margin:1rem 0 .4rem}
+.capmem__p{display:flex;gap:.7rem;align-items:center;background:var(--card,#fff);border:1px solid var(--line,#e6e9f0);border-radius:14px;padding:.7rem .85rem}
+.capmem__p.is-me{border-color:#f2661f;box-shadow:0 0 0 2px rgba(242,102,31,.12)}
+.capmem__p .muted{font-size:.8rem}
+.capmem .avatar{flex:none;width:38px;height:38px;border-radius:50%;display:grid;place-items:center;font-weight:700;font-size:.85rem;color:#fff;background:linear-gradient(135deg,#5a2f9e,#f2661f)}
+.capp{padding:1.2rem 1.3rem}
+.capp__head{display:flex;gap:.9rem;align-items:flex-start}
+.capp__code{flex:none;width:44px;height:44px;border-radius:12px;display:grid;place-items:center;font:700 1.25rem/1 "Space Grotesk",sans-serif;color:#fff;background:var(--ink)}
+.capp__t{flex:1;min-width:0}.capp__t h3{margin:0 0 .25rem;font-size:1.08rem}
+.capp__t .sub{display:flex;flex-wrap:wrap;gap:.35rem .9rem;color:var(--muted);font-size:.85rem;align-items:center}
+.capp__brief{margin:.8rem 0;color:var(--ink-2,#333);line-height:1.55}
+.capp__sec{display:flex;flex-direction:column;gap:.45rem;margin:.4rem 0 .6rem}
+.capds{display:flex;flex-wrap:wrap;gap:.3rem .7rem;align-items:center;font-size:.85rem}
+.capp__det{border-top:1px solid var(--line,#e6e9f0);padding:.6rem 0}
+.capp__det summary{cursor:pointer;font-weight:600}
+.capp__guide{white-space:pre-wrap;color:var(--muted);font-size:.9rem;line-height:1.55;margin-top:.6rem}
+.capp__sub{border-top:1px solid var(--line,#e6e9f0);margin-top:.4rem;padding-top:1rem}
+.capp__score{display:flex;gap:1rem;align-items:center;margin-bottom:.8rem}
+.capp__big{font:700 2.2rem/1 "Space Grotesk",sans-serif}.capp__big span{font-size:1rem;color:var(--muted);margin-left:.15rem}
+.capp__fb{background:var(--paper-2,#f6f7fb);border-radius:12px;padding:.75rem .9rem;margin:.7rem 0}
+.capp__fb p{margin:.3rem 0 0;white-space:pre-wrap;color:var(--muted)}
+.capr table td{vertical-align:top}.capr textarea{width:100%;min-height:4.2rem}
+.capr__tot td{border-top:2px solid var(--line,#e6e9f0)}
+.capai{margin:.8rem 0;padding:.6rem .8rem;border-radius:10px;background:#f3eefc;color:#4a2a97;font-size:.9rem}
+.capai--none{background:#eef1f6;color:#6a7896}
+.capstat{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:.6rem;margin:.6rem 0}
+.capstat>div{background:var(--card,#fff);border:1px solid var(--line,#e6e9f0);border-radius:14px;padding:.8rem 1rem;display:flex;flex-direction:column}
+.capstat b{font:700 1.5rem/1.1 "Space Grotesk",sans-serif}.capstat span{color:var(--muted);font-size:.82rem}
+.capall{margin-top:1.2rem}.capall summary{cursor:pointer}
+.capall__grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:.55rem;margin-top:.8rem}
+.capall__t{border:1px solid var(--line,#e6e9f0);border-radius:12px;padding:.55rem .75rem;font-size:.88rem}
+.capall__t.is-me{border-color:#f2661f}.capall__t .muted{font-size:.8rem;margin-top:.15rem}
